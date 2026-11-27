@@ -27,6 +27,9 @@
       ]
     }
   },
+  "grade_chain": {
+    "园林-CT": "座体-NG"
+  },
   "scale": {
     "Mn": {
       "gain": 12.0,

@@ -1,13 +1,18 @@
+import os
 from hashlib import sha256
 from pathlib import Path
-from json import loads
+from json import dumps, loads
 
 from .ladle_assays import service as assays
 from .material_grade import service as materials
 from .chemistry_residuals import service as prediction
 from .alloy_tolerance import service as limits
+from .alloy_tolerance import analysis as limit_analysis, contracts as limit_contracts
 from .charge_correction import service as dosing
 from .heat_release import service as finishing
+from .grade_rulings import service as rulings
+from .grade_rulings.analysis import RulingLedger
+from .chemistry_residuals import analysis as residual_analysis
 
 ROOT=Path(__file__).resolve().parents[2]
 
@@ -41,6 +46,17 @@ def calibrations(archive, settings):
                 replay.append((entry.after,entry.before+expected))
             estimates[(grade,element)]=(baselines,limits.empirical_errors(replay))
     return estimates
+
+
+def ledger_path():
+    override=os.environ.get("FOUNDRYCHEM_LEDGER")
+    return Path(override) if override else ROOT/"runtime"/"grade_rulings.json"
+
+
+def shift_fingerprint(config, batch_hashes):
+    # 班组身份只取决于输入单据与业务配置，不含当班额度：同一班组重算属于同一批。
+    stamp={"config":config,"sources":batch_hashes}
+    return sha256(dumps(stamp,ensure_ascii=False,sort_keys=True,allow_nan=False).encode()).hexdigest()[:16]
 
 
 def run(capacity: int | None = None) -> dict:
@@ -98,18 +114,54 @@ def run(capacity: int | None = None) -> dict:
         material=by_heat.get(heat)
         reason="料批凭证待查" if material is None or material["blocked"] else lab_stops.get(sample,"化验复测不一致")
         verdict.append(dict(heat=heat,element=element,grade="—" if material is None else material["grade"],approved_units=0,reason=reason))
-    final=finishing.verify_release(input_release.records,verdict,expected,config["day"])
-    handover, unlinked=finishing.status_by_element(expected,verdict,final)
+    dosing_rows=[dict(line,**lookup.get((line["heat"],line["element"]),{})) for line in sorted(verdict,key=lambda row:(row["heat"],row["element"]))]
+
+    # 先按称料纠偏结论跑一次终检交割，识别已完成交割的炉次（核定必须保持其原记录）。
+    preliminary=finishing.verify_release(input_release.records,verdict,expected,config["day"])
+    preliminary_handover,_=finishing.status_by_element(expected,verdict,preliminary)
+    delivered_heats=frozenset(item.heat for item in preliminary_handover if item.reason=="可交割")
+
+    shift_id=shift_fingerprint(config,[part[1] for part in batches])
+    ledger=RulingLedger(ledger_path(),shift_id)
+    heat_rulings, effective_verdict, ruling_totals = rulings.rule_shift(
+        plan_rows=verdict,
+        materials_by_heat=by_heat,
+        measurements=measurements,
+        estimates=estimates,
+        config=config,
+        grade_chain=config.get("grade_chain",{}),
+        delivered_heats=delivered_heats,
+        ledger=ledger,
+        check_band=limit_analysis.check_band,
+        make_limit=limit_contracts.ElementLimit.parse,
+        residual=residual_analysis.residual,
+        features=residual_analysis.features,
+    )
+
+    # 核定后的有效纠偏单驱动终检交割：改判炉次按低牌号区间复核，挂起炉次无台架预留。
+    final=finishing.verify_release(input_release.records,effective_verdict,expected,config["day"])
+    handover, unlinked=finishing.status_by_element(expected,effective_verdict,final)
     readiness=finishing.handover_totals(handover)
-    rows=[dict(line,**lookup.get((line["heat"],line["element"]),{})) for line in sorted(verdict,key=lambda row:(row["heat"],row["element"]))]
-    return {"metrics":{"可交割炉次":readiness["交割通过"],"复验预留单位":sum(used.values()),"待交割炉次":readiness["总炉次"]-readiness["交割通过"],"有效化验组":len(measurements)},
+    rows=[]
+    for line in effective_verdict:
+        merged=dict(line)
+        # 仅补齐原牌号侧的化验证据；改判行已带低牌号独立证据，不能被原牌号估算覆盖。
+        for key,value in lookup.get((line["heat"],line["element"]),{}).items():
+            merged.setdefault(key,value)
+        rows.append(merged)
+    rows.sort(key=lambda row:(row["heat"],row["element"]))
+    ruling_records=[item.evidence() for item in heat_rulings]
+    return {"metrics":{"可交割炉次":readiness["交割通过"],"复验预留单位":readiness["台架预留"],"待交割炉次":readiness["总炉次"]-readiness["交割通过"],"有效化验组":len(measurements),
+                       "改判低牌号炉次":ruling_totals["改判低牌号炉次"],"回炉挂起炉次":ruling_totals["回炉挂起炉次"],"累计释放台架单位":ruling_totals["累计释放台架单位"]},
             "columns":{"heat":"炉次","grade":"牌号","element":"合金元素","pre_pct":"炉前测值（%）","predicted":"估计终检（%）","low":"区间下界","high":"区间上界","approved_units":"预留台架单位","reason":"处置"},
             "rows":rows,"series":[dict(label=line["heat"]+"/"+line["element"],value=line["predicted"]) for line in rows if "predicted" in line][:16],
             "stages":[workstep("化验记录",f"{len(measurements)} 组双化验可用，排除 {len(bad_lab)+len(input_assays.rejected)} 条",measurements+bad_lab+[record.evidence() for record in lab_reviews]),
                       workstep("料批追踪",f"确认 {len(material_index)} 炉称重单",list(by_heat.values())+bad_material+approved_certificates+certificate_alerts+certificate_errors+cert_totals),
                       workstep("残差识别",f"独立拟合 {len(estimates)} 个牌号元素组合",fit_records+prior_check+skipped_trials),
                       workstep("风险分级",f"复核 {len(tolerance_records)} 条置信范围",tolerance_records),
-                      workstep("称料纠偏",f"台架预留 {sum(used.values())}，当班额度 {total_allowance}",rows),
+                      workstep("称料纠偏",f"台架预留 {sum(used.values())}，当班额度 {total_allowance}",dosing_rows),
+                      workstep("牌号核定",f"改判 {ruling_totals['改判低牌号炉次']} 炉、回炉挂起 {ruling_totals['回炉挂起炉次']} 炉、维持 {ruling_totals['维持原牌号炉次']+ruling_totals['已交割保持炉次']} 炉，累计释放 {ruling_totals['累计释放台架单位']} 单位",ruling_records),
                       workstep("炉前交割",f"全部成分通过 {readiness['交割通过']} 炉",final+[item.evidence() for item in handover]+unlinked)],
             "readiness":readiness,"archive_replay":[item.evidence() for item in saved_trials],
+            "ruling_totals":ruling_totals,"shift_id":shift_id,
             "audit_id":finishing.proof_signature({**config,"selected_cap":total_allowance},[part[1] for part in batches],final)}

@@ -53,12 +53,15 @@ def test_shape_duplicate_does_not_reduce_usable_dose_for_other_elements():
 
 def test_one_residual_correction_never_claims_capacity_from_out_of_support_furnace():
     snapshot=run(100)
-    decisions=snapshot["rows"]
-    border=[row for row in decisions if row["reason"]=="历史工况外复验"]
+    dosing_stage=next(stage for stage in snapshot["stages"] if stage["title"]=="称料纠偏")
+    border=[row for row in dosing_stage["records"] if row["reason"]=="历史工况外复验"]
     assert border
     assert all(row["approved_units"]==0 for row in border)
     assert {row["heat"] for row in border}=={"HJ-11"}
-    judged=[row for row in decisions if row["reason"]=="已批准复验"]
+    # 工况外炉次在牌号核定环节被回炉挂起，顶层行不再占用台架预留。
+    top_border=[row for row in snapshot["rows"] if row["heat"]=="HJ-11"]
+    assert all(row["reason"]=="回炉挂起" and row["approved_units"]==0 for row in top_border)
+    judged=[row for row in dosing_stage["records"] if row["reason"]=="已批准复验"]
     assert judged
     assert all(row["approved_units"]>0 for row in judged)
     by_element={key:sum(row["approved_units"] for row in judged if row["element"]==key) for key in ("Si","Mn")}
@@ -80,8 +83,12 @@ def test_larger_budget_preserves_lab_residual_and_certificate_blocks():
         assert baseline["stages"][index] == expanded["stages"][index]
     assert baseline["archive_replay"] == expanded["archive_replay"]
     invalid={"历史工况外复验","料批凭证待查","台内重复性不合格","复测台位不足"}
-    assert [(line["heat"],line["element"],line["reason"]) for line in baseline["rows"] if line["reason"] in invalid] == [
-        (line["heat"],line["element"],line["reason"]) for line in expanded["rows"] if line["reason"] in invalid
-    ]
-    assert baseline["readiness"]["台架预留"] < expanded["readiness"]["台架预留"]
+    def dosing(report):
+        stage=next(item for item in report["stages"] if item["title"]=="称料纠偏")
+        return [(line["heat"],line["element"],line["reason"]) for line in stage["records"] if line["reason"] in invalid]
+    assert dosing(baseline) == dosing(expanded)
+    def reserved(report):
+        stage=next(item for item in report["stages"] if item["title"]=="称料纠偏")
+        return sum(line["approved_units"] for line in stage["records"])
+    assert reserved(baseline) < reserved(expanded)
     assert baseline["audit_id"] != expanded["audit_id"]

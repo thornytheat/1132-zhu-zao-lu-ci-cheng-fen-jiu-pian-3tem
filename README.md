@@ -17,6 +17,7 @@ docker compose up --build -d
 - 残差识别 `chemistry_residuals`
 - 风险分级 `alloy_tolerance`
 - 称料纠偏 `charge_correction`
+- 牌号核定 `grade_rulings`
 - 炉前交割 `heat_release`
 
 ## 查看运行结果

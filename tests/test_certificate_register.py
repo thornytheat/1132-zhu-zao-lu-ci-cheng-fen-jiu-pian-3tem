@@ -70,5 +70,10 @@ def test_revoked_certificate_holds_entire_heat_and_keeps_evidence():
     assert any(row.get("状态")=="状态已撤销" for row in balance)
     reports=[row for row in balance if "已过证比例" in row]
     assert reports[0]["已过证比例"]==.5
+    # M5 原始处置保留在称料纠偏环节；牌号核定把该炉回炉挂起，顶层处置同步为挂起且无台架预留。
+    dosing=[row for row in report["stages"][4]["records"] if row["heat"]=="HJ-06"]
+    assert all(row["reason"]=="料批凭证待查" and row["approved_units"]==0 for row in dosing)
     disposition=[row for row in report["rows"] if row["heat"]=="HJ-06"]
-    assert all(row["reason"]=="料批凭证待查" and row["approved_units"]==0 for row in disposition)
+    assert all(row["reason"]=="回炉挂起" and row["approved_units"]==0 for row in disposition)
+    ruling=next(row for row in report["stages"][5]["records"] if row["炉次"]=="HJ-06")
+    assert ruling["核定结论"]=="回炉挂起"

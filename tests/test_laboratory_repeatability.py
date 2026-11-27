@@ -65,6 +65,10 @@ def test_seed_assay_reports_one_clear_repeatability_hold():
     assert states["HJ-13/Mn"]=="台内重复性不合格"
     assert states["HJ-01/Mn"]=="量具复验通过"
     assert states["HJ-09/Mn"]=="复测台位不足"
+    # 量具失败的原始处置词保留在称料纠偏环节；顶层行体现核定后的回炉挂起结论。
+    dosing={(row["heat"],row["element"]):row for row in result["stages"][4]["records"]}
+    assert dosing["HJ-13","Mn"]["reason"]=="台内重复性不合格"
+    assert dosing["HJ-13","Mn"]["approved_units"]==0
     adjudicated={(row["heat"],row["element"]):row for row in result["rows"]}
-    assert adjudicated["HJ-13","Mn"]["reason"]=="台内重复性不合格"
+    assert adjudicated["HJ-13","Mn"]["reason"]=="回炉挂起"
     assert adjudicated["HJ-13","Mn"]["approved_units"]==0

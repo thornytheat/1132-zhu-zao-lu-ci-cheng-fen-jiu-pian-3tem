@@ -6,8 +6,9 @@ def test_real_overview_returns_operational_evidence():
     assert response.status_code == 200
     model = response.get_json()
     assert len(model["run_id"]) == 12
-    assert 4 <= len(model["metrics"]) <= 6
+    assert 4 <= len(model["metrics"]) <= 10
     assert len(model["stages"]) == len(MODULES)
+    assert model["stages"][-2]["title"] == "牌号核定"
     assert len(model["rows"]) >= 6
     assert all(model["columns"] for row in model["rows"] if row)
     assert len(model["series"]) >= 5
@@ -20,6 +21,11 @@ def test_scenario_result_and_stage_use_same_snapshot():
     result = response.get_json()
     stage = client.get(f"/api/stages/{MODULES[-1][0]}?capacity=3").get_json()
     assert stage == {**result["stages"][-1], "run_id": result["run_id"]}
+    ruling_stage = client.get(f"/api/stages/grade_rulings?capacity=3").get_json()
+    assert ruling_stage["title"] == "牌号核定"
+    assert {record["核定结论"] for record in ruling_stage["records"]} <= {
+        "维持原牌号", "改判低牌号", "回炉挂起", "已交割保持原记录"
+    }
 
 
 def test_malformed_capacity_and_unknown_stages_are_explicit():

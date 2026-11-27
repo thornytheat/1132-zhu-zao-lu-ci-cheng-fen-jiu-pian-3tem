@@ -12,7 +12,7 @@ from werkzeug.exceptions import BadRequest, RequestEntityTooLarge, UnsupportedMe
 
 from .pipeline import run
 
-MODULES = (('ladle_assays', '化验记录'), ('material_grade', '料批追踪'), ('chemistry_residuals', '残差识别'), ('alloy_tolerance', '风险分级'), ('charge_correction', '称料纠偏'), ('heat_release', '炉前交割'))
+MODULES = (('ladle_assays', '化验记录'), ('material_grade', '料批追踪'), ('chemistry_residuals', '残差识别'), ('alloy_tolerance', '风险分级'), ('charge_correction', '称料纠偏'), ('grade_rulings', '牌号核定'), ('heat_release', '炉前交割'))
 application = Flask(__name__, static_folder="web/static", template_folder="web/templates")
 application.config["MAX_CONTENT_LENGTH"] = 8192
 application.json.sort_keys = False
